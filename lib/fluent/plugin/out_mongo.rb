@@ -189,10 +189,11 @@ module Fluent::Plugin
       super
     end
 
-    def shutdown
-      @client&.close
-      @clients.each_value(&:close)
+    # Flush threads can still write until after_shutdown finishes, so close the clients here.
+    def close
       super
+      # Each close can wait for the server selection timeout when MongoDB is down.
+      [@client, *@clients.values].compact.map { |client| Thread.new { client.close } }.each(&:join)
     end
 
     def formatted_to_msgpack_binary
