@@ -242,10 +242,10 @@ Make sure the collection is capped. The plugin inserts records but does not remo
 
 == replace_dot_in_key_with and replace_dollar_in_key_with
 
-With mongo gem 2.18.0 or later, keys which include '.' or start with '$' are stored as they are. Older versions of the gem raise an error for these keys.
+With mongo gem 2.18.0 or later, keys which include '.' or start with '$' are stored as they are. Older versions of the gem raise an error for these keys, and the whole chunk is retried.
 
 - MongoDB reads '.' in a query as a path to a nested field, so keys which include '.' are hard to query.
-- Before MongoDB 5.0, records which have a top-level key starting with '$' are not inserted. Only a warning is logged.
+- With MongoDB server older than 5.0, records which have a top-level key starting with '$' are not inserted. With ordered true (default), the records after them in the same chunk are not inserted either. Only a warning is logged.
 
 If you want to sanitize keys, you can use _replace_dot_in_key_with_ and _replace_dollar_in_key_with_.
 
