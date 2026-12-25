@@ -79,6 +79,8 @@ module Fluent::Plugin
       super
 
       @nodes = nil
+      @clients = {}
+      @clients_mutex = Mutex.new
       @client_options = {}
       @collection_options = {capped: false}
       @date_accessors = {}
@@ -187,9 +189,11 @@ module Fluent::Plugin
       super
     end
 
-    def shutdown
-      @client&.close
+    # Flush threads can still write until after_shutdown finishes, so close the clients here.
+    def close
       super
+      # Each close can wait for the server selection timeout when MongoDB is down.
+      [@client, *@clients.values].compact.map { |client| Thread.new { client.close } }.each(&:join)
     end
 
     def formatted_to_msgpack_binary
@@ -218,6 +222,15 @@ module Fluent::Plugin
         @client_options[:password] = @password if @password
         Mongo::Client.new(@nodes, @client_options)
       end
+    end
+
+    def client_for(database)
+      return @client if database.nil? || database == @database
+      # Without auth_source, the driver authenticates against the client's own database,
+      # so the connections cannot be shared between databases.
+      return @client.use(database) unless @user && !@auth_source
+
+      @clients_mutex.synchronize { @clients[database] ||= client(database) }
     end
 
     def collect_records(chunk)
@@ -303,38 +316,38 @@ module Fluent::Plugin
       formatted
     end
 
-    def list_collections_enabled?
-      @client.cluster.next_primary(false).features.list_collections_enabled?
+    def list_collections_enabled?(client)
+      client.cluster.next_primary(false).features.list_collections_enabled?
     end
 
-    def collection_exists?(name)
-      if list_collections_enabled?
-        r = @client.database.command(
+    def collection_exists?(client, name)
+      if list_collections_enabled?(client)
+        r = client.database.command(
           { :listCollections => 1, :filter => { :name => name } }
         ).first
         r[:ok] && r[:cursor][:firstBatch].size == 1
       else
-        @client.database.collection_names.include?(name)
+        client.database.collection_names.include?(name)
       end
     end
 
     def get_collection(database, name,  options)
-      @client = client(database) if database && @database != database
-      return @client[name] if @collections[name]
+      client = client_for(database)
+      return client[name] if @collections[name]
 
-      unless collection_exists?(name)
+      unless collection_exists?(client, name)
         log.trace "Create collection #{name} with options #{options}"
-        @client[name, options].create
+        client[name, options].create
         if @expire_after > 0 && @inject_config
           log.trace "Create expiring index with key: \"#{@inject_config.time_key}\" and seconds: \"#{@expire_after}\""
-          @client[name].indexes.create_one(
+          client[name].indexes.create_one(
             {"#{@inject_config.time_key}": 1},
             expire_after: @expire_after
           )
         end
       end
       @collections[name] = true
-      @client[name]
+      client[name]
     end
 
     def forget_collection(name)

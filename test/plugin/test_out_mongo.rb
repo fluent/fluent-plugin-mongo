@@ -351,6 +351,108 @@ class MongoOutputTest < ::Test::Unit::TestCase
                   {'a' => 2, d.instance.inject_config.time_key => Time.at(time).localtime}]
       assert_equal(expected, actual_documents)
     end
+
+    def test_reuse_connection
+      clients = track_clients
+      d = create_driver(%[
+        @type mongo
+        database ${tag}
+        collection #{collection_name}
+      ])
+      flush_repeatedly(d)
+
+      assert_equal(6, get_documents.size)
+      assert_equal(1, clients.size)
+      assert_false(clients.any? { |client| client.cluster.connected? })
+    end
+
+    def test_reuse_connection_for_each_database_without_auth_source
+      @client.database.users.create('fluent', password: 'password',
+                                    roles: [Mongo::Auth::Roles::READ_WRITE])
+      clients = track_clients
+      d = create_driver(%[
+        @type mongo
+        database ${tag}
+        collection #{collection_name}
+        user fluent
+        password password
+      ])
+      flush_repeatedly(d)
+
+      assert_equal(6, get_documents.size)
+      assert_equal(['${tag}', @tag], clients.map { |client| client.database.name })
+      assert_false(clients.any? { |client| client.cluster.connected? })
+    ensure
+      @client.database.users.remove('fluent')
+    end
+
+    def test_reuse_connection_with_auth_source
+      users = @client.use(database_name).database.users
+      users.create('fluent', password: 'password',
+                   roles: [{ role: Mongo::Auth::Roles::READ_WRITE, db: @tag }])
+      clients = track_clients
+      d = create_driver(%[
+        @type mongo
+        database ${tag}
+        collection #{collection_name}
+        user fluent
+        password password
+        auth_source #{database_name}
+      ])
+      flush_repeatedly(d)
+
+      assert_equal(6, get_documents.size)
+      assert_equal(1, clients.size)
+    ensure
+      users.remove('fluent')
+    end
+
+    def test_stop_while_flushing
+      @client.database.users.create('fluent', password: 'password',
+                                    roles: [Mongo::Auth::Roles::READ_WRITE])
+      clients = track_clients
+      d = create_driver(%[
+        @type mongo
+        database ${tag}
+        collection #{collection_name}
+        user fluent
+        password password
+      ])
+      # Fluentd calls shutdown before it waits for the flush threads.
+      d.instance.define_singleton_method(:write) do |chunk|
+        sleep 0.1 until shutdown?
+        super(chunk)
+      end
+      d.run(default_tag: @tag, wait_flush_completion: false) do
+        emit_documents(d)
+      end
+
+      assert_equal(2, get_documents.size)
+      assert_equal(['${tag}', @tag], clients.map { |client| client.database.name })
+      assert_false(clients.any? { |client| client.cluster.connected? })
+    ensure
+      @client.database.users.remove('fluent')
+    end
+
+    private
+
+    def track_clients
+      clients = []
+      stub.proxy(::Mongo::Client).new do |client|
+        clients << client
+        client
+      end
+      clients
+    end
+
+    def flush_repeatedly(d)
+      d.run(default_tag: @tag) do
+        3.times do
+          emit_documents(d)
+          d.flush
+        end
+      end
+    end
   end
 
   def test_write_at_enable_tag
