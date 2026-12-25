@@ -201,8 +201,7 @@ class MongoOutputTest < ::Test::Unit::TestCase
     @client[collection].indexes
   end
 
-  def emit_documents(d)
-    time = event_time("2011-01-02 13:14:15 UTC")
+  def emit_documents(d, time = event_time("2011-01-02 13:14:15 UTC"))
     d.feed(time, {'a' => 1})
     d.feed(time, {'a' => 2})
     time
@@ -250,11 +249,12 @@ class MongoOutputTest < ::Test::Unit::TestCase
     ])
     assert_equal("mongodb://localhost:#{port}/#{database_name}", d.instance.connection_string)
     assert_nil d.instance.database
-        d.run(default_tag: 'test') do
-      emit_documents(d)
+    # MongoDB may delete documents that are already expired before they are read.
+    time = event_time(Time.now.to_s)
+    d.run(default_tag: 'test') do
+      emit_documents(d, time)
     end
     actual_documents = get_documents
-    time = event_time("2011-01-02 13:14:15 UTC")
     expected = [{'a' => 1, d.instance.inject_config.time_key => Time.at(time).localtime},
                 {'a' => 2, d.instance.inject_config.time_key => Time.at(time).localtime}]
     assert_equal(expected, actual_documents)
