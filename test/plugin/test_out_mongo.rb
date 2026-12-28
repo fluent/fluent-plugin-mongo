@@ -403,6 +403,7 @@ class MongoOutputTest < ::Test::Unit::TestCase
 
       assert_equal(6, get_documents.size)
       assert_equal(1, clients.size)
+      assert_false(clients.any? { |client| client.cluster.connected? })
     ensure
       users.remove('fluent')
     end

@@ -16,6 +16,7 @@ module Fluent
 
   module MongoAuth
     def authenticate(client)
+      original = client
       begin
         if [@user, @password, @auth_source].all?
           client = client.with(user: @user, password: @password, auth_source: @auth_source)
@@ -28,6 +29,8 @@ module Fluent
         log.fatal e
         exit!
       end
+      # Client#with opens new connections when the auth options differ from the original ones.
+      original.close unless client.cluster.equal?(original.cluster)
       client
     end
   end
